@@ -77,7 +77,7 @@ func (s *Storage) GetURL(alias string) (string, error) {
 	err = stmt.QueryRow(alias).Scan(&resURL)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", storage.ErrUrlNotFound
+			return "", storage.ErrURLNotFound
 		}
 
 		return "", fmt.Errorf("%s: execute statement: %w", op, err)
