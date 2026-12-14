@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 
+	"module_3/internal/http-server/handlers/redirect"
+	"module_3/internal/http-server/handlers/url/delete"
 	"module_3/internal/http-server/handlers/url/save"
 	mwLogger "module_3/internal/http-server/middleware/logger"
 
@@ -24,22 +26,29 @@ const (
 )
 
 func main() {
+	// Get environment
 	cfg := config.MustLoad()
 
+	// Settings logger
 	log := setupLogger(cfg.Env)
-
-	log.Info("starting url-shortener", slog.String("env", cfg.Env))
+	log.Info(
+		"starting url-shortener",
+		slog.String("env", cfg.Env),
+		slog.String("version", "123"),
+	)
 	log.Debug("debug messages are enabled")
+	//log.Error("error messages are enabled")
 
-	storage, err := sqlite.New(cfg.Storagepath)
+	// Settings and started database
+	storage, err := sqlite.New(cfg.StoragePath)
 	if err != nil {
 		log.Error("failed to init storage", sl.Err(err))
 		os.Exit(1)
 	}
 
-	_ = storage
-
+	//init router
 	router := chi.NewRouter()
+
 	//мидлвари
 	router.Use(middleware.RequestID) // Хороший middleware для логирования
 	router.Use(middleware.Logger)    // Логирует все входящие запросы
@@ -47,16 +56,29 @@ func main() {
 	router.Use(middleware.Recoverer) // Перехватывает паники и возвращает 500
 	router.Use(middleware.URLFormat) // Для красивых URL при подключении к обработчикам
 
-	router.Post("/url", save.New(log, storage))
+	// Handlers with Auth
+	router.Route("/url", func(r chi.Router) {
+		r.Use(middleware.BasicAuth("url-shortener", map[string]string{
+			cfg.HTTPServer.User: cfg.HTTPServer.Password,
+		}))
+
+		r.Post("/", save.New(log, storage))
+		r.Delete("/{alias}", delete.New(log, storage))
+
+	})
+
+	// Handlers without Auth
+	router.Get("/{alias}", redirect.New(log, storage))
 
 	log.Info("starting sever", slog.String("address", cfg.Address))
 
+	//start server
 	srv := &http.Server{
 		Addr:         cfg.Address,
 		Handler:      router,
-		ReadTimeout:  cfg.HTTPserver.Timeout,
-		WriteTimeout: cfg.HTTPserver.Timeout,
-		IdleTimeout:  cfg.HTTPserver.IdleTimeout,
+		ReadTimeout:  cfg.HTTPServer.Timeout,
+		WriteTimeout: cfg.HTTPServer.Timeout,
+		IdleTimeout:  cfg.HTTPServer.IdleTimeout,
 	}
 
 	if err := srv.ListenAndServe(); err != nil {
