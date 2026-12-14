@@ -15,6 +15,9 @@ func init() {
 
 // TODO: Дополнительно проверять текущии alias на наличие в базе данных
 func NewRandomString(size int) string {
+	if size <= 0 {
+		return ""
+	}
 	rnd := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	chars := []rune("ABCDEFGHIJKLMNOPQRSTUVSTUVWXYZ" +
