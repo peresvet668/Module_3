@@ -2,11 +2,16 @@ package main
 
 import (
 	"log/slog"
+
 	"module_3/internal/config"
 	"module_3/internal/lib/logger/handlers/slogpretty"
 	"module_3/internal/lib/logger/sl"
 	"module_3/internal/storage/sqlite"
+	"net/http"
 	"os"
+
+	"module_3/internal/http-server/handlers/url/save"
+	mwLogger "module_3/internal/http-server/middleware/logger"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -23,7 +28,7 @@ func main() {
 
 	log := setupLogger(cfg.Env)
 
-	log.Info("starting url-shorter", slog.String("env", cfg.Env))
+	log.Info("starting url-shortener", slog.String("env", cfg.Env))
 	log.Debug("debug messages are enabled")
 
 	storage, err := sqlite.New(cfg.Storagepath)
@@ -31,6 +36,8 @@ func main() {
 		log.Error("failed to init storage", sl.Err(err))
 		os.Exit(1)
 	}
+
+	_ = storage
 
 	router := chi.NewRouter()
 	//мидлвари
@@ -40,7 +47,23 @@ func main() {
 	router.Use(middleware.Recoverer) // Перехватывает паники и возвращает 500
 	router.Use(middleware.URLFormat) // Для красивых URL при подключении к обработчикам
 
-	//TODO server
+	router.Post("/url", save.New(log, storage))
+
+	log.Info("starting sever", slog.String("address", cfg.Address))
+
+	srv := &http.Server{
+		Addr:         cfg.Address,
+		Handler:      router,
+		ReadTimeout:  cfg.HTTPserver.Timeout,
+		WriteTimeout: cfg.HTTPserver.Timeout,
+		IdleTimeout:  cfg.HTTPserver.IdleTimeout,
+	}
+
+	if err := srv.ListenAndServe(); err != nil {
+		log.Error("failed to start server")
+	}
+
+	log.Error("server stopped")
 }
 
 func setupLogger(env string) *slog.Logger {

@@ -1,9 +1,12 @@
 package save
 
 import (
+	"errors"
 	"log/slog"
 	resp "module_3/internal/lib/api/response"
 	"module_3/internal/lib/logger/sl"
+	"module_3/internal/lib/random"
+	"module_3/internal/storage"
 	"net/http"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,6 +27,7 @@ type Response struct {
 // TODO: move to config
 const aliasLenght = 6
 
+//go:generate go run github.com/vektra/mockeery/v2@v2.28.2 --name=URLSaver
 type URLSaver interface {
 	SaveURL(urlToSave string, alias string) (int64, error)
 }
@@ -62,7 +66,34 @@ func New(log *slog.Logger, urlSaver URLSaver) http.HandlerFunc {
 
 		alias := req.Alias
 		if alias == "" {
-			alias = random.NewRandonString(aliasLenght)
+			alias = random.NewRandomString(aliasLenght)
 		}
+
+		id, err := urlSaver.SaveURL(req.URL, alias)
+		if errors.Is(err, storage.ErrURLExists) {
+			log.Info("url already exists", slog.String("url", req.URL))
+
+			render.JSON(w, r, resp.Error("url already exists"))
+
+			return
+		}
+		if err != nil {
+			log.Error("faileed to add url", sl.Err(err))
+
+			render.JSON(w, r, resp.Error("failed to add url"))
+
+			return
+		}
+
+		log.Info("url added", slog.Int64("id", id))
+
+		responseOK(w, r, alias)
 	}
+}
+
+func responseOK(w http.ResponseWriter, r *http.Request, alias string) {
+	render.JSON(w, r, Response{
+		Response: resp.OK(),
+		Alias:    alias,
+	})
 }
