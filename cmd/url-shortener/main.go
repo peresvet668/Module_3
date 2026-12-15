@@ -2,13 +2,27 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"module_3/internal/config"
+	"module_3/internal/http-server/handlers/redirect"
+	"module_3/internal/http-server/handlers/url/delete"
+	"module_3/internal/http-server/handlers/url/save"
+	"module_3/internal/http-server/handlers/url/update"
+	mwLogger "module_3/internal/http-server/middleware/logger"
 	"module_3/internal/lib/logger/handlers/slogpretty"
 	"module_3/internal/lib/logger/sl"
+	urlservice "module_3/internal/service/url"
 	"module_3/internal/storage/postgres"
-	"os"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 const (
@@ -18,20 +32,15 @@ const (
 )
 
 func main() {
-	// Get environment
 	cfg := config.MustLoad()
 
-	// Settings logger
 	log := setupLogger(cfg.Env)
-	log.Info(
-		"starting url-shortener",
-		slog.String("env", cfg.Env),
-		slog.String("version", "123"),
-	)
-	log.Debug("debug messages are enabled")
-	//log.Error("error messages are enabled")
-	ctx := context.Background()
+	log.Info("starting url-shortener", slog.String("env", cfg.Env))
 
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Инициализируем слой хранилища (Postgres)
 	storage, err := postgres.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Error("failed to init storage", sl.Err(err))
@@ -39,54 +48,66 @@ func main() {
 	}
 	defer storage.Close()
 
-	id, err := storage.SaveURL(ctx, "https://example.com", "exmpl1")
-	if err != nil {
-		log.Error("failed to save test url", sl.Err(err))
-	} else {
-		log.Info("test url saved", slog.Int64("id", id))
+	// 2. Инициализируем слой бизнес-логики (Service)
+	urlService := urlservice.New(log, storage, cfg.AliasLength)
+
+	// 3. Настраиваем роутер
+	router := chi.NewRouter()
+
+	router.Use(middleware.RequestID)
+	router.Use(middleware.Logger)
+	router.Use(mwLogger.New(log))
+	router.Use(middleware.Recoverer)
+	router.Use(middleware.URLFormat)
+
+	// Защищённые ручки (требуют Basic Auth -> при ошибке вернётся 401 Unauthorized)
+	router.Route("/url", func(r chi.Router) {
+		r.Use(middleware.BasicAuth("url-shortener", map[string]string{
+			cfg.HTTPServer.User: cfg.HTTPServer.Password,
+		}))
+
+		r.Post("/", save.New(log, urlService))
+		r.Put("/", update.New(log, urlService))
+		r.Delete("/{alias}", delete.New(log, urlService))
+	})
+
+	// Публичная ручка редиректа (тоже идёт через urlService!)
+	router.Get("/{alias}", redirect.New(log, urlService))
+
+	log.Info("starting server", slog.String("address", cfg.Address))
+
+	done := make(chan os.Signal, 1)
+	signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
+
+	srv := &http.Server{
+		Addr:         cfg.Address,
+		Handler:      router,
+		ReadTimeout:  cfg.HTTPServer.Timeout,
+		WriteTimeout: cfg.HTTPServer.Timeout,
+		IdleTimeout:  cfg.HTTPServer.IdleTimeout,
 	}
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("failed to start server", sl.Err(err))
+		}
+	}()
+
+	log.Info("server started")
+
+	<-done
+	log.Info("stopping server")
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Error("failed to stop server", sl.Err(err))
+		return
+	}
+
+	log.Info("server stopped")
 }
-
-// //init router
-// router := chi.NewRouter()
-
-// //мидлвари
-// router.Use(middleware.RequestID) // Хороший middleware для логирования
-// router.Use(middleware.Logger)    // Логирует все входящие запросы
-// router.Use(mwLogger.New(log))
-// router.Use(middleware.Recoverer) // Перехватывает паники и возвращает 500
-// router.Use(middleware.URLFormat) // Для красивых URL при подключении к обработчикам
-
-// // Handlers with Auth
-// router.Route("/url", func(r chi.Router) {
-// 	r.Use(middleware.BasicAuth("url-shortener", map[string]string{
-// 		cfg.HTTPServer.User: cfg.HTTPServer.Password,
-// 	}))
-
-// 	r.Post("/", save.New(log, storage))
-// 	r.Delete("/{alias}", delete.New(log, storage))
-
-// })
-
-// // Handlers without Auth
-// router.Get("/{alias}", redirect.New(log, storage))
-
-// log.Info("starting sever", slog.String("address", cfg.Address))
-
-// //start server
-// srv := &http.Server{
-// 	Addr:         cfg.Address,
-// 	Handler:      router,
-// 	ReadTimeout:  cfg.HTTPServer.Timeout,
-// 	WriteTimeout: cfg.HTTPServer.Timeout,
-// 	IdleTimeout:  cfg.HTTPServer.IdleTimeout,
-// }
-
-// if err := srv.ListenAndServe(); err != nil {
-// 	log.Error("failed to start server")
-// }
-
-// log.Error("server stopped")
 
 func setupLogger(env string) *slog.Logger {
 	var log *slog.Logger
@@ -102,7 +123,12 @@ func setupLogger(env string) *slog.Logger {
 		log = slog.New(
 			slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}),
 		)
+	default:
+		log = slog.New(
+			slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}),
+		)
 	}
+
 	return log
 }
 
