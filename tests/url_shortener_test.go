@@ -1,145 +1,202 @@
 package tests
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"sync"
 	"testing"
+
+	"module_3/internal/http-server/handlers/url/save"
+	"module_3/internal/http-server/handlers/url/update"
+	"module_3/internal/lib/api"
+	"module_3/internal/lib/random"
 
 	"github.com/brianvoe/gofakeit/v6"
 	"github.com/gavv/httpexpect/v2"
 	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/require"
-
-	"module_3/internal/http-server/handlers/url/save"
-	"module_3/internal/lib/api"
-	"module_3/internal/lib/random"
 )
 
 const (
 	host = "localhost:8082"
 )
 
-func getAuth(typeField string) string {
-	// Загружаем .env файл
-	if err := godotenv.Load("../.env"); err != nil {
-		panic("Error loading .env file: " + err.Error())
-	}
+var loadEnvOnce sync.Once
 
-	// Получаем credentials из переменных окружения
+func getAuth() (string, string) {
+	loadEnvOnce.Do(func() {
+		// В Docker переменные уже есть в окружении; локально подгружаем из ../.env
+		_ = godotenv.Load("../.env")
+	})
+
 	authUser := os.Getenv("AUTH_USER")
 	authPassword := os.Getenv("AUTH_PASSWORD")
 
 	if authUser == "" || authPassword == "" {
-		panic("AUTH_USER and AUTH_PASSWORD must be set in .env file")
+		panic("AUTH_USER and AUTH_PASSWORD must be set in environment or .env file")
 	}
 
-	if typeField == "user" {
-		return authUser
-	}
-	return authPassword
-
+	return authUser, authPassword
 }
 
-func TestURLShortener_HappyPath(t *testing.T) {
+func newExpect(t *testing.T) *httpexpect.Expect {
 	u := url.URL{
 		Scheme: "http",
 		Host:   host,
 	}
-	e := httpexpect.Default(t, u.String())
+	return httpexpect.Default(t, u.String())
+}
+
+func TestURLShortener_HappyPath(t *testing.T) {
+	e := newExpect(t)
+	user, pass := getAuth()
+
+	alias := random.NewRandomString(10)
 
 	e.POST("/url").
 		WithJSON(save.Request{
 			URL:   gofakeit.URL(),
-			Alias: random.NewRandomString(10),
+			Alias: alias,
 		}).
-		WithBasicAuth(getAuth("user"), getAuth("password")).
+		WithBasicAuth(user, pass).
 		Expect().
-		Status(200).
+		Status(http.StatusCreated).
 		JSON().Object().
 		ContainsKey("alias")
+
+	// Чистим за собой
+	e.DELETE("/"+path.Join("url", alias)).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusOK)
 }
 
-//nolint:funlen
-func TestURLShortener_SaveRedirectRemove(t *testing.T) {
-	testCases := []struct {
-		name  string
-		url   string
-		alias string
-		error string
-	}{
-		{
-			name:  "Valid URL",
-			url:   gofakeit.URL(),
-			alias: gofakeit.Word() + gofakeit.Word(),
-		},
-		{
-			name:  "Invalid URL",
-			url:   "invalid_url",
-			alias: gofakeit.Word(),
-			error: "field URL is not a valid URL",
-		},
-		{
-			name:  "Empty Alias",
-			url:   gofakeit.URL(),
-			alias: "",
-		},
-		// TODO: add more test cases
-	}
+func TestURLShortener_Unauthorized(t *testing.T) {
+	e := newExpect(t)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			u := url.URL{
-				Scheme: "http",
-				Host:   host,
-			}
+	// Без кредов -> 401
+	e.POST("/url").
+		WithJSON(save.Request{
+			URL:   gofakeit.URL(),
+			Alias: random.NewRandomString(8),
+		}).
+		Expect().
+		Status(http.StatusUnauthorized)
 
-			e := httpexpect.Default(t, u.String())
+	// С неверными кредами -> 401
+	e.DELETE("/url/some_alias").
+		WithBasicAuth("wrong_user", "wrong_pass").
+		Expect().
+		Status(http.StatusUnauthorized)
+}
 
-			// Save
-			resp := e.POST("/url").
-				WithJSON(save.Request{
-					URL:   tc.url,
-					Alias: tc.alias,
-				}).
-				WithBasicAuth(getAuth("user"), getAuth("password")).
-				Expect().Status(http.StatusOK).
-				JSON().Object()
+func TestURLShortener_BadRequestAndConflict(t *testing.T) {
+	e := newExpect(t)
+	user, pass := getAuth()
 
-			if tc.error != "" {
-				resp.NotContainsKey("alias")
+	// 1. Битый JSON -> 400
+	e.POST("/url").
+		WithHeader("Content-Type", "application/json").
+		WithBytes([]byte(`{"url": "https://google.com", "alias": `)).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusBadRequest)
 
-				resp.Value("error").String().IsEqual(tc.error)
+	// 2. Невалидный URL -> 400
+	e.POST("/url").
+		WithJSON(save.Request{
+			URL:   "invalid_url",
+			Alias: random.NewRandomString(8),
+		}).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusBadRequest)
 
-				return
-			}
+	// 3. Дубликат alias -> 409 Conflict
+	alias := random.NewRandomString(10)
+	e.POST("/url").
+		WithJSON(save.Request{
+			URL:   gofakeit.URL(),
+			Alias: alias,
+		}).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusCreated)
 
-			alias := tc.alias
+	e.POST("/url").
+		WithJSON(save.Request{
+			URL:   gofakeit.URL(),
+			Alias: alias,
+		}).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusConflict)
 
-			if tc.alias != "" {
-				resp.Value("alias").String().IsEqual(tc.alias)
-			} else {
-				resp.Value("alias").String().NotEmpty()
+	// Чистим за собой
+	e.DELETE("/"+path.Join("url", alias)).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusOK)
+}
 
-				alias = resp.Value("alias").String().Raw()
-			}
+func TestURLShortener_FullCRUDCycle(t *testing.T) {
+	e := newExpect(t)
+	user, pass := getAuth()
 
-			// Redirect
-			testRedirect(t, alias, tc.url)
+	initialURL := gofakeit.URL()
+	updatedURL := gofakeit.URL()
+	alias := random.NewRandomString(10)
 
-			// Remove
-			reqDel := e.DELETE("/"+path.Join("url", alias)).
-				WithBasicAuth(getAuth("user"), getAuth("password")).
-				Expect().Status(http.StatusOK).
-				JSON().Object()
+	// 1. Save -> 201 Created
+	resp := e.POST("/url").
+		WithJSON(save.Request{
+			URL:   initialURL,
+			Alias: alias,
+		}).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusCreated).
+		JSON().Object()
 
-			fmt.Println("reqDel", reqDel.Value("countDeleted"))
-			reqDel.Value("countDeleted").Number()
+	resp.Value("alias").String().IsEqual(alias)
 
-		})
-	}
+	// 2. Redirect -> 302 Found на initialURL
+	testRedirect(t, alias, initialURL)
+
+	// 3. Update -> 200 OK
+	e.PUT("/url").
+		WithJSON(update.Request{
+			Alias:  alias,
+			NewURL: updatedURL,
+		}).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object().
+		Value("countUpdated").Number().IsEqual(1)
+
+	// 4. Redirect после обновления -> 302 Found на updatedURL
+	testRedirect(t, alias, updatedURL)
+
+	// 5. Delete -> 200 OK
+	e.DELETE("/"+path.Join("url", alias)).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object().
+		Value("countDeleted").Number().IsEqual(1)
+
+	// 6. Повторный Redirect или Delete -> 404 Not Found
+	e.GET("/" + alias).
+		Expect().
+		Status(http.StatusNotFound)
+
+	e.DELETE("/"+path.Join("url", alias)).
+		WithBasicAuth(user, pass).
+		Expect().
+		Status(http.StatusNotFound)
 }
 
 func testRedirect(t *testing.T, alias string, urlToRedirect string) {
@@ -151,6 +208,5 @@ func testRedirect(t *testing.T, alias string, urlToRedirect string) {
 
 	redirectedToURL, err := api.GetRedirect(u.String())
 	require.NoError(t, err)
-
 	require.Equal(t, urlToRedirect, redirectedToURL)
 }

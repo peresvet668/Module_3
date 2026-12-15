@@ -1,54 +1,69 @@
 package redirect_test
 
 import (
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"module_3/internal/http-server/handlers/redirect"
 	"module_3/internal/http-server/handlers/redirect/mocks"
 	"module_3/internal/lib/api"
 	"module_3/internal/lib/logger/handlers/slogdiscard"
+	"module_3/internal/storage"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
-func TestSaveHandler(t *testing.T) {
-	cases := []struct {
-		name      string
-		alias     string
-		url       string
-		respError string
-		mockError error
-	}{
-		{
-			name:  "Success",
-			alias: "test_alias",
-			url:   "https://www.google.com/",
-		},
-	}
+func TestRedirect_Success(t *testing.T) {
+	urlGetterMock := mocks.NewURLGetter(t)
+	urlGetterMock.On("Get", mock.Anything, "test_alias").
+		Return("https://google.com", nil).
+		Once()
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			urlGetterMock := mocks.NewURLGetter(t)
+	r := chi.NewRouter()
+	r.Get("/{alias}", redirect.New(slogdiscard.NewDiscardLogger(), urlGetterMock))
 
-			if tc.respError == "" || tc.mockError != nil {
-				urlGetterMock.On("GetURL", tc.alias).
-					Return(tc.url, tc.mockError).Once()
-			}
+	ts := httptest.NewServer(r)
+	defer ts.Close()
 
-			r := chi.NewRouter()
-			r.Get("/{alias}", redirect.New(slogdiscard.NewDiscardLogger(), urlGetterMock))
+	redirectedToURL, err := api.GetRedirect(ts.URL + "/test_alias")
+	require.NoError(t, err)
+	require.Equal(t, "https://google.com", redirectedToURL)
+}
 
-			ts := httptest.NewServer(r)
-			defer ts.Close()
+func TestRedirect_NotFound(t *testing.T) {
+	urlGetterMock := mocks.NewURLGetter(t)
+	urlGetterMock.On("Get", mock.Anything, "unknown_alias").
+		Return("", storage.ErrURLNotFound).
+		Once()
 
-			redirectedToURL, err := api.GetRedirect(ts.URL + "/" + tc.alias)
-			require.NoError(t, err)
+	r := chi.NewRouter()
+	r.Get("/{alias}", redirect.New(slogdiscard.NewDiscardLogger(), urlGetterMock))
 
-			// Check the final URL after redirection.
-			assert.Equal(t, tc.url, redirectedToURL)
-		})
-	}
+	req := httptest.NewRequest(http.MethodGet, "/unknown_alias", nil)
+	rr := httptest.NewRecorder()
+
+	r.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusNotFound, rr.Code)
+}
+
+func TestRedirect_InternalError(t *testing.T) {
+	urlGetterMock := mocks.NewURLGetter(t)
+	urlGetterMock.On("Get", mock.Anything, "test_alias").
+		Return("", errors.New("db error")).
+		Once()
+
+	r := chi.NewRouter()
+	r.Get("/{alias}", redirect.New(slogdiscard.NewDiscardLogger(), urlGetterMock))
+
+	req := httptest.NewRequest(http.MethodGet, "/test_alias", nil)
+	rr := httptest.NewRecorder()
+
+	r.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusInternalServerError, rr.Code)
 }

@@ -4,93 +4,133 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/require"
-
 	"module_3/internal/http-server/handlers/url/save"
 	"module_3/internal/http-server/handlers/url/save/mocks"
 	"module_3/internal/lib/logger/handlers/slogdiscard"
+	urlservice "module_3/internal/service/url"
+	"module_3/internal/storage"
+
+	"github.com/go-playground/validator/v10"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
-func TestSaveHandler(t *testing.T) {
-	cases := []struct {
-		name      string
-		alias     string
-		url       string
-		respError string
-		mockError error
-	}{
-		{
-			name:  "Success",
-			alias: "test_alias",
-			url:   "https://google.com",
-		},
-		{
-			name:  "Empty alias",
-			alias: "",
-			url:   "https://google.com",
-		},
-		{
-			name:      "Empty URL",
-			url:       "",
-			alias:     "some_alias",
-			respError: "field URL is a required field",
-		},
-		{
-			name:      "Invalid URL",
-			url:       "some invalid URL",
-			alias:     "some_alias",
-			respError: "field URL is not a valid URL",
-		},
-		{
-			name:      "SaveURL Error",
-			alias:     "test_alias",
-			url:       "https://google.com",
-			respError: "failed to add url",
-			mockError: errors.New("unexpected error"),
-		},
-	}
+func TestSave_Success(t *testing.T) {
+	urlSaverMock := mocks.NewURLSaver(t)
+	urlSaverMock.On("Save", mock.Anything, "https://google.com", "test_alias").
+		Return(int64(1), "test_alias", nil).
+		Once()
 
-	for _, tc := range cases {
-		tc := tc
+	handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
 
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	body := `{"url": "https://google.com", "alias": "test_alias"}`
+	req := httptest.NewRequest(http.MethodPost, "/url", bytes.NewBufferString(body))
+	rr := httptest.NewRecorder()
 
-			urlSaverMock := mocks.NewURLSaver(t)
+	handler.ServeHTTP(rr, req)
 
-			if tc.respError == "" || tc.mockError != nil {
-				urlSaverMock.On("SaveURL", tc.url, mock.AnythingOfType("string")).
-					Return(int64(1), tc.mockError).
-					Once()
-			}
+	require.Equal(t, http.StatusCreated, rr.Code)
 
-			handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
+	var resp save.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.Equal(t, "OK", resp.Status)
+	require.Equal(t, "test_alias", resp.Alias)
+	require.Empty(t, resp.Error)
+}
 
-			input := fmt.Sprintf(`{"url": "%s", "alias": "%s"}`, tc.url, tc.alias)
+func TestSave_BadRequest(t *testing.T) {
+	urlSaverMock := mocks.NewURLSaver(t)
+	handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
 
-			req, err := http.NewRequest(http.MethodPost, "/save", bytes.NewReader([]byte(input)))
-			require.NoError(t, err)
+	// Реально битый JSON (синтаксическая ошибка)
+	brokenJSON := `{"url": "https://google.com", "alias": `
+	req := httptest.NewRequest(http.MethodPost, "/url", bytes.NewBufferString(brokenJSON))
+	rr := httptest.NewRecorder()
 
-			rr := httptest.NewRecorder()
-			handler.ServeHTTP(rr, req)
+	handler.ServeHTTP(rr, req)
 
-			require.Equal(t, rr.Code, http.StatusOK)
+	require.Equal(t, http.StatusBadRequest, rr.Code)
 
-			body := rr.Body.String()
+	var resp save.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.Equal(t, "Error", resp.Status)
+	require.NotEmpty(t, resp.Error)
+}
 
-			var resp save.Response
+func TestSave_ValidationError(t *testing.T) {
+	urlSaverMock := mocks.NewURLSaver(t)
 
-			require.NoError(t, json.Unmarshal([]byte(body), &resp))
+	// Получаем реальную validator.ValidationErrors для имитации ответа сервиса
+	v := validator.New()
+	err := v.Struct(struct {
+		URL string `validate:"required,url"`
+	}{URL: "not-a-url"})
+	valErrs := err.(validator.ValidationErrors)
 
-			require.Equal(t, tc.respError, resp.Error)
+	urlSaverMock.On("Save", mock.Anything, "not-a-url", "test_alias").
+		Return(int64(0), "", &urlservice.ValidationError{Errs: valErrs}).
+		Once()
 
-			// TODO: add more checks
-		})
-	}
+	handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
+
+	body := `{"url": "not-a-url", "alias": "test_alias"}`
+	req := httptest.NewRequest(http.MethodPost, "/url", bytes.NewBufferString(body))
+	rr := httptest.NewRecorder()
+
+	handler.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+
+	var resp save.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.Equal(t, "Error", resp.Status)
+	require.Contains(t, resp.Error, "field URL is not a valid URL")
+}
+
+func TestSave_Conflict(t *testing.T) {
+	urlSaverMock := mocks.NewURLSaver(t)
+	urlSaverMock.On("Save", mock.Anything, "https://google.com", "taken_alias").
+		Return(int64(0), "", storage.ErrURLExists).
+		Once()
+
+	handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
+
+	body := `{"url": "https://google.com", "alias": "taken_alias"}`
+	req := httptest.NewRequest(http.MethodPost, "/url", bytes.NewBufferString(body))
+	rr := httptest.NewRecorder()
+
+	handler.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusConflict, rr.Code)
+
+	var resp save.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.Equal(t, "Error", resp.Status)
+	require.Equal(t, "url already exists", resp.Error)
+}
+
+func TestSave_InternalError(t *testing.T) {
+	urlSaverMock := mocks.NewURLSaver(t)
+	urlSaverMock.On("Save", mock.Anything, "https://google.com", "test_alias").
+		Return(int64(0), "", errors.New("db connection lost")).
+		Once()
+
+	handler := save.New(slogdiscard.NewDiscardLogger(), urlSaverMock)
+
+	body := `{"url": "https://google.com", "alias": "test_alias"}`
+	req := httptest.NewRequest(http.MethodPost, "/url", bytes.NewBufferString(body))
+	rr := httptest.NewRecorder()
+
+	handler.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusInternalServerError, rr.Code)
+
+	var resp save.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.Equal(t, "Error", resp.Status)
+	require.Equal(t, "failed to add url", resp.Error)
 }
