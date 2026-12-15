@@ -34,7 +34,6 @@ func New(ctx context.Context, databaseURL string) (*Storage, error) {
 			url TEXT NOT NULL,
 			created_at TIMESTAMP DEFAULT NOW()
 		);
-		CREATE INDEX IF NOT EXISTS idx_alias ON url(alias);
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("%s: create table: %w", op, err)
