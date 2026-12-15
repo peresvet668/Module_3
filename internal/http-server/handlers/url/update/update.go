@@ -25,7 +25,7 @@ type Response struct {
 	CountUpdated int64 `json:"countUpdated"`
 }
 
-// URLUpdater описывает контракт слоя service для обновления URL.
+// URLUpdater описывает контракт слоя service для обновления URL
 type URLUpdater interface {
 	Update(ctx context.Context, alias string, newURL string) error
 }
