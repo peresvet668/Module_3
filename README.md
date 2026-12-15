@@ -4,27 +4,25 @@
 
 ## Локальный запуск
 
+## Запуск из коробки
+
 1. Склонировать репозиторий:
    ```bash
    git clone <url-репозитория>
    cd <папка-проекта>
    ```
-2. Поднять базу данных PostgreSQL (например, локально или в контейнере) и создать базу `url_shortener`.
-3. Создать файл `.env` в корне проекта и указать переменные окружения:
-   ```env
-   # Путь до файла конфигурации сервиса (обязательно)
-   CONFIG_PATH=./config/local.yaml
 
-   # Строка подключения к PostgreSQL (обязательно)
-   DATABASE_URL=postgres://postgres:postgres@localhost:5432/url_shortener?sslmode=disable
-
-   # Длина генерируемого короткого alias (опционально, по умолчанию 6)
-   ALIAS_LENGTH=6
-
-   # Учетные данные для Basic Auth защищенных эндпоинтов (обязательно)
-   AUTH_USER=admin
-   AUTH_PASSWORD=secret
+2. Создать файл `.env` из примера:
+   ```bash
+   cp .env.example .env
    ```
+
+3. Запустить сервис и базу данных PostgreSQL одной командой:
+   ```bash
+   docker compose up --build
+   ```
+   Сервис станет доступен на `http://localhost:8082`.
+
 
 4. Запустить сервис **из корневой директории проекта** (не переходя во вложенные папки, чтобы корректно подхватились `.env` и `./config/local.yaml`):
    ```bash
@@ -48,7 +46,7 @@
 * **Создание ссылки:**
   ```bash
   curl -i -X POST http://localhost:8082/url \
-    -u admin:secret \
+    -u myuser:mypassword \
     -H "Content-Type: application/json" \
     -d '{"url": "https://example.com", "alias": "exmpl"}'
   ```
@@ -59,23 +57,23 @@
 * **Обновление ссылки:**
   ```bash
   curl -i -X PUT http://localhost:8082/url \
-    -u admin:secret \
+    -u myuser:mypassword \
     -H "Content-Type: application/json" \
     -d '{"alias": "exmpl", "url": "https://google.com"}'
   ```
 * **Удаление ссылки:**
   ```bash
   curl -i -X DELETE http://localhost:8082/url/exmpl \
-    -u admin:secret
+    -u myuser:mypassword
   ```
 
 
 ## Чек-лист выполнения ДЗ
 ### Запуск из коробки
-- [ ] Есть `docker-compose.yml`, поднимающий Postgres + сервис одной командой `docker compose up`
-- [ ] Есть `.env.example` (именно так, не `example.env`) со всеми переменными
-- [ ] README: клонируем -> `cp .env.example .env` -> `docker compose up` -> сервис работает. Без «допиши вот это» и «подними сам базу»
-- [ ] Порты и креды совпадают между `docker-compose.yml`, `.env.example`, `README` и `config/local.yaml`
+- [x] Есть `docker-compose.yml`, поднимающий Postgres + сервис одной командой `docker compose up`
+- [x] Есть `.env.example` (именно так, не `example.env`) со всеми переменными
+- [x] README: клонируем -> `cp .env.example .env` -> `docker compose up` -> сервис работает. Без «допиши вот это» и «подними сам базу»
+- [x] Порты и креды совпадают между `docker-compose.yml`, `.env.example`, `README` и `config/local.yaml`
 
 ### Архитектура слоёв
 - [x] Три слоя: `handler` -> `service` -> `storage`. В видео сделано `handler` -> `storage` напрямую — у нас так нельзя
