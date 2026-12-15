@@ -20,15 +20,29 @@ import (
 )
 
 const (
-	host = "localhost:8082"
+	defaultHost = "localhost:8082"
 )
 
 var loadEnvOnce sync.Once
 
-func getAuth() (string, string) {
+func loadEnv() {
 	loadEnvOnce.Do(func() {
 		_ = godotenv.Load("../.env")
 	})
+}
+
+func getHost() string {
+	loadEnv()
+
+	if h := os.Getenv("TEST_HOST"); h != "" {
+		return h
+	}
+
+	return defaultHost
+}
+
+func getAuth() (string, string) {
+	loadEnv()
 
 	authUser := os.Getenv("AUTH_USER")
 	authPassword := os.Getenv("AUTH_PASSWORD")
@@ -43,7 +57,7 @@ func getAuth() (string, string) {
 func baseURL(p string) string {
 	u := url.URL{
 		Scheme: "http",
-		Host:   host,
+		Host:   getHost(),
 		Path:   p,
 	}
 	return u.String()
@@ -162,7 +176,7 @@ func TestURLShortener_FullCRUDCycle(t *testing.T) {
 
 	alias := random.NewRandomString(10)
 	initialURL := "https://example.com" + alias
-	updatedURL := "https://example.com" + alias
+	updatedURL := "https://google.com" + alias
 
 	// 1. Save -> 201 Created
 	savePayload, err := json.Marshal(save.Request{

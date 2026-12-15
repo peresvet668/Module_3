@@ -55,7 +55,7 @@ func (s *Service) Save(ctx context.Context, urlToSave string, alias string) (int
 	// 1. Валидация входных данных
 	input := struct {
 		URL   string `validate:"required,url"`
-		Alias string `validate:"omitempty,alphanum"` // можно убрать alphanum, если разрешены символы вроде "_" и "-"
+		Alias string `validate:"omitempty"`
 	}{
 		URL:   urlToSave,
 		Alias: alias,
