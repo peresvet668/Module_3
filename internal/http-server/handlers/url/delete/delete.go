@@ -1,16 +1,17 @@
 package delete
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	resp "module_3/internal/lib/api/response"
+	"module_3/internal/lib/logger/sl"
 	"module_3/internal/storage"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-
 	"github.com/go-chi/render"
 )
 
@@ -19,8 +20,9 @@ type Response struct {
 	CountDeleted int64 `json:"countDeleted"`
 }
 
+//go:generate go run github.com/vektra/mockery/v2@latest --name=DeleteURL
 type DeleteURL interface {
-	DeleteURL(alias string) (int64, error)
+	Delete(ctx context.Context, alias string) (int64, error)
 }
 
 func New(log *slog.Logger, deleteURL DeleteURL) http.HandlerFunc {
@@ -35,31 +37,34 @@ func New(log *slog.Logger, deleteURL DeleteURL) http.HandlerFunc {
 		alias := chi.URLParam(r, "alias")
 		if alias == "" {
 			log.Error("empty alias")
+
+			render.Status(r, http.StatusBadRequest)
 			render.JSON(w, r, resp.Error("invalid request"))
 			return
 		}
 
-		countDeleted, err := deleteURL.DeleteURL(alias)
+		countDeleted, err := deleteURL.Delete(r.Context(), alias)
 		if errors.Is(err, storage.ErrURLNotFound) {
-			log.Info("url not found", "alias", alias)
-			render.JSON(w, r, resp.Error("internal error"))
+			log.Info("url not found", slog.String("alias", alias))
+
+			render.Status(r, http.StatusNotFound)
+			render.JSON(w, r, resp.Error("url not found"))
 			return
 		}
 		if err != nil {
-			log.Error("failed to get url", "alias", alias)
-			render.JSON(w, r, resp.Error("failed to get url"))
+			log.Error("failed to delete url", slog.String("alias", alias), sl.Err(err))
+
+			render.Status(r, http.StatusInternalServerError)
+			render.JSON(w, r, resp.Error("failed to delete url"))
 			return
 		}
 
 		log.Info("deleted url", slog.String("alias", alias), slog.Int64("count_deleted", countDeleted))
 
-		responseOK(w, r, countDeleted)
+		render.Status(r, http.StatusOK)
+		render.JSON(w, r, Response{
+			Response:     resp.OK(),
+			CountDeleted: countDeleted,
+		})
 	}
-}
-
-func responseOK(w http.ResponseWriter, r *http.Request, countDeleted int64) {
-	render.JSON(w, r, Response{
-		Response:     resp.OK(),
-		CountDeleted: countDeleted,
-	})
 }
