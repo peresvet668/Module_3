@@ -31,7 +31,7 @@ func New(ctx context.Context, databaseURL string) (*Storage, error) {
 		CREATE TABLE IF NOT EXISTS url(
 			id SERIAL PRIMARY KEY,
 			alias TEXT NOT NULL UNIQUE,
-			url TEXT NOT NULL
+			url TEXT NOT NULL,
 			created_at TIMESTAMP DEFAULT NOW()
 		);
 		CREATE INDEX IF NOT EXISTS idx_alias ON url(alias);
